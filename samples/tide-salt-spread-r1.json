@@ -1,0 +1,22 @@
+{
+  "kind": "spread",
+  "id": "tide-salt-spread",
+  "revision": "r1",
+  "width": 400,
+  "height": 200,
+  "halves": [
+    {
+      "title": "Tide Window",
+      "lines": [
+        "Take the eastern walk at low tide.",
+        "Use the numbered stakes for orientation."
+      ]
+    },
+    {
+      "title": "Salt Meadow",
+      "lines": [
+        "Stay on the mown line at the turning."
+      ]
+    }
+  ]
+}

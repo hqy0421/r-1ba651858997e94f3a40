@@ -6,10 +6,11 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from .imposition import Stock, trim_fits
+from .imposition import Stock, find_fold_pair, is_complete_spread, spread_sides, trim_fits
 from .job import Job
 from .manuscript import Page
 from .output import export_job, preflight
+from .spread import SpreadArtwork
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples"
 INK = "#23352d"
@@ -40,6 +41,7 @@ class Workbench:
         for title, command in (
             ("Open project", self.open_project), ("Save as", self.save),
             ("Paper & fold", self.configure), ("Sign signature", self.sign),
+            ("Bind spread", self.bind_spread),
             ("Proof history", self.show_history), ("Preflight", self.inspect),
             ("Export press package", self.export),
         ):
@@ -142,6 +144,33 @@ class Workbench:
             self.dirty = True
             self.refresh()
             self.pages.selection_set(page.id)
+
+    def bind_spread(self):
+        self.require_current()
+        selected = self.pages.selection()
+        if not selected:
+            raise ValueError("Select one logical page of the spread first")
+        first_id = selected[0]
+        signature = next(
+            (candidate for candidate in self.job.layout
+             if any(slot.page is not None and slot.page.id == first_id for slot in candidate.slots)),
+            None,
+        )
+        if signature is None:
+            raise ValueError("Selected page is not imposed on any sheet")
+        _, _, placements, first_index, partner_index = find_fold_pair(signature, first_id)
+        partner_id = placements[partner_index].slot.page.id
+        path = filedialog.askopenfilename(
+            parent=self.root, initialdir=SAMPLES,
+            filetypes=[("Full-width spread master", "*.json")],
+        )
+        if not path:
+            return
+        master = SpreadArtwork.read(json.loads(Path(path).read_text(encoding="utf-8-sig")))
+        self.job.bind_spread(first_id, partner_id, master)
+        self.dirty = True
+        self.refresh()
+        self.pages.selection_set(first_id)
 
     def configure(self):
         self.require_current()
@@ -339,6 +368,19 @@ class Workbench:
                                 outline="#89998e", dash=(4, 3))
         fold = (x + right) / 2
         canvas.create_line(fold, y, fold, bottom, fill=INK, dash=(3, 3))
+        bound = {
+            (item.number, name): sides
+            for item, name, sides in spread_sides(signature)
+            if is_complete_spread(sides)
+        }
+        spread = bound.get((sheet.number, side))
+        if spread is not None:
+            canvas.create_line(fold, y + 6, fold, bottom - 6, fill="#9e3f22", width=3)
+            master = spread[0].slot.page.spread
+            canvas.create_text(
+                fold, y - 12, anchor="center", fill="#9e3f22",
+                text=f"Cross-fold spread {master.spread_id} · {master.revision}",
+            )
         sheet = signature.sheets[self.sheet.get() - 1]
         side = self.mode.get().lower()
         canvas.create_text(x, y - 12, anchor="w", fill=INK,

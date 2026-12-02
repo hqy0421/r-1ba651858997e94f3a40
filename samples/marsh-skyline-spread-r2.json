@@ -1,0 +1,21 @@
+{
+  "kind": "spread",
+  "id": "marsh-skyline-spread",
+  "revision": "r2",
+  "width": 400,
+  "height": 200,
+  "halves": [
+    {
+      "title": "Marsh Panorama Left",
+      "lines": [
+        "A different inking master for the mismatch exercise."
+      ]
+    },
+    {
+      "title": "Marsh Panorama Right",
+      "lines": [
+        "This source does not match the tide-salt spread."
+      ]
+    }
+  ]
+}

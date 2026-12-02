@@ -4,17 +4,22 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
-from folioimpose.imposition import Stock
+from folioimpose.imposition import Stock, reading_order, spread_issues, spread_sides
 from folioimpose.job import Job
-from folioimpose.manuscript import Page
-from folioimpose.output import export_job, preflight
+from folioimpose.manuscript import Page, substitute
+from folioimpose.output import export_job, manifest, postscript, preflight
 from folioimpose.proofs import fingerprint
+from folioimpose.spread import SpreadArtwork, master_from_pages
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples"
 
 
 def page_material(name):
     return Page.read(json.loads((SAMPLES / name).read_text(encoding="utf-8")))
+
+
+def spread_material(name):
+    return SpreadArtwork.read(json.loads((SAMPLES / name).read_text(encoding="utf-8")))
 
 
 def sheet_pages(sheet, side):
@@ -104,3 +109,149 @@ class PressWorkflow(unittest.TestCase):
             target = Path(folder) / "saved.json"
             job.save(target)
             self.assertEqual(Job.read(target).record(), job.record())
+
+
+class CrossFoldSpread(unittest.TestCase):
+    def setUp(self):
+        self.job = Job.read(SAMPLES / "field-notes.json")
+        self.master = spread_material("tide-salt-spread-r1.json")
+
+    def bind(self, job=None):
+        job = self.job if job is None else job
+        # Logical pages 3 and 6 meet across the fold on signature 1, sheet 2 front.
+        return job.bind_spread("p03", "p06", self.master)
+
+    def test_only_fold_adjacent_pages_can_be_bound(self):
+        with self.assertRaisesRegex(ValueError, "fold edge"):
+            self.job.bind_spread("p01", "p02", self.master)
+        with self.assertRaisesRegex(ValueError, "No logical page"):
+            self.job.bind_spread("p03", "p99", self.master)
+
+    def test_binding_derives_two_identity_keeping_halves_anchored_at_the_fold(self):
+        signature = self.bind()
+        left, right = signature.sheets[1].front
+        self.assertEqual((left.panel, right.panel), ("left", "right"))
+        self.assertEqual((left.slot.number, right.slot.number), (6, 3))
+        self.assertEqual(left.slot.page.id, "p06")
+        self.assertEqual(right.slot.page.id, "p03")
+        self.assertEqual(
+            (left.slot.page.spread.half, right.slot.page.spread.half), ("left", "right")
+        )
+        self.assertEqual(left.slot.page.spread.spread_id, "tide-salt-spread")
+        fold = signature.stock.width / 2
+        self.assertEqual(left.trim.x + left.trim.width, fold)
+        self.assertEqual(right.trim.x, fold)
+        self.assertEqual(left.trim.y, right.trim.y)
+        self.assertEqual(left.trim.height, right.trim.height)
+        self.assertEqual(spread_issues(signature), ())
+        # The reverse side keeps independent pages with no spread provenance.
+        for placement in signature.sheets[1].back:
+            self.assertIsNone(placement.slot.page.spread)
+
+    def test_press_output_reconstructs_the_master_and_aligns_the_seam(self):
+        signature = self.bind()
+        approval = self.job.sign(1, "Spread Reader")
+        self.job.sign(2, "Spread Reader")
+        restored = master_from_pages(
+            [slot.page for slot in approval.signature.slots if slot.page is not None],
+            "tide-salt-spread",
+        )
+        self.assertEqual(restored, self.master)
+        with tempfile.TemporaryDirectory() as folder:
+            target = export_job(self.job, Path(folder) / "press.zip")
+            with ZipFile(target) as archive:
+                layout = json.loads(archive.read("manifest.json"))
+                ps = archive.read("imposed.ps").decode("ascii")
+        spread = layout["signatures"][0]["sheets"][1]["front_spread"]
+        self.assertEqual(spread["spread_id"], "tide-salt-spread")
+        self.assertEqual(spread["master_width"], 400)
+        self.assertEqual(spread["fold_mm"], 212.5)
+        self.assertEqual(
+            [(item["panel"], item["half"]) for item in spread["reading_order"]],
+            [("left", "left"), ("right", "right")],
+        )
+        self.assertIn("fold seam tide-salt-spread r1", ps)
+        self.assertIn("212.5 46.5 moveto 212.5 254.5 lineto stroke", ps)
+
+    def test_short_turnover_keeps_spread_checkable_with_rotated_reading_order(self):
+        self.job.configure(Stock("Mill B", 425, 301, 12, "short"), 8)
+        signature = self.bind()
+        placements = signature.sheets[1].front
+        self.assertEqual([p.rotation for p in placements], [0, 0])
+        ordered = reading_order(placements)
+        self.assertEqual(
+            [p.slot.page.spread.half for p in ordered], ["left", "right"]
+        )
+        self.assertEqual(spread_issues(signature), ())
+        self.job.sign(1, "Turn Checker")
+        self.job.sign(2, "Turn Checker")
+        ps = postscript(self.job.layout).decode("ascii")
+        page_block = ps.split("%%Page: S1-2-front")[1].split("showpage")[0]
+        self.assertNotIn("180 rotate", page_block)
+        back_block = ps.split("%%Page: S1-1-back")[1].split("showpage")[0]
+        self.assertIn("180 rotate", back_block)
+        spread = manifest(self.job)["signatures"][0]["sheets"][1]["front_spread"]
+        self.assertEqual(spread["rotation"], 0)
+
+    def test_replacing_one_half_blocks_signing_and_export_but_keeps_old_proof(self):
+        self.bind()
+        first = self.job.sign(1, "First Reader")
+        self.job.replace_page("p03", page_material("tide-window-r2.json"))
+        signature = self.job.layout[0]
+        self.assertIsNone(self.job.approval_for(signature))
+        messages = spread_issues(signature)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("lost its spread source", messages[0])
+        with self.assertRaisesRegex(ValueError, "spread"):
+            self.job.sign(1, "Second Reader")
+        self.assertTrue(any("spread" in issue.message for issue in preflight(self.job)))
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "press.zip"
+            target.write_bytes(b"previous package")
+            with self.assertRaises(ValueError):
+                export_job(self.job, target)
+            self.assertEqual(target.read_bytes(), b"previous package")
+        # The superseded signed proof still restores the complete master.
+        old_master = master_from_pages(
+            [slot.page for slot in first.signature.slots if slot.page is not None],
+            "tide-salt-spread",
+        )
+        self.assertEqual(old_master.revision, "r1")
+        self.job.bind_spread("p03", "p06", spread_material("tide-salt-spread-r2.json"))
+        self.assertEqual(spread_issues(self.job.layout[0]), ())
+        self.job.sign(1, "Second Reader")
+        self.job.sign(2, "Second Reader")
+        self.assertEqual(preflight(self.job), ())
+
+    def test_foreign_master_on_one_half_is_a_source_mismatch(self):
+        self.bind()
+        foreign = spread_material("marsh-skyline-spread-r2.json").derive_page("p03", "left")
+        pages = substitute(self.job.pages, "p03", foreign)
+        self.job.replan(pages, self.job.stock, self.job.capacity)
+        messages = spread_issues(self.job.layout[0])
+        self.assertTrue(any("mismatched spread sources" in message for message in messages))
+        with self.assertRaisesRegex(ValueError, "spread"):
+            self.job.sign(1, "Reader")
+
+    def test_signed_spread_round_trips_through_project_and_history_files(self):
+        self.bind()
+        approval = self.job.sign(1, "Spread Reader")
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "saved.json"
+            self.job.save(target)
+            reopened = Job.read(target)
+            self.assertEqual(reopened.record(), self.job.record())
+            self.assertEqual(reopened.record()["format"], 2)
+            stored = next(item for item in reopened.history if item.digest == approval.digest)
+            self.assertIn("spreads", stored.signature.snapshot())
+            master = master_from_pages(
+                [slot.page for slot in stored.signature.slots if slot.page is not None],
+                "tide-salt-spread",
+            )
+            self.assertEqual(master, self.master)
+
+    def test_v1_projects_without_spreads_keep_their_fingerprints(self):
+        job = Job.read(SAMPLES / "field-notes-v1-proof-history.json")
+        self.assertEqual(spread_sides(job.layout[0]), ())
+        self.assertNotIn("spreads", job.layout[0].snapshot())
+        self.assertEqual(job.approval_for(job.layout[1]).signer, "Ivo Proof")

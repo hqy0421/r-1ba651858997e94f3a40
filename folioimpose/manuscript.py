@@ -22,6 +22,28 @@ def dimension(value, label):
 
 
 @dataclass(frozen=True)
+class SpreadRef:
+    """Provenance tying a derived logical page to one half of a spread master."""
+
+    spread_id: str
+    revision: str
+    half: str  # "left" or "right" in the laid-flat reading order of the side
+
+    @classmethod
+    def read(cls, data):
+        half = data["half"]
+        if half not in ("left", "right"):
+            raise ValueError("Spread half must be left or right")
+        return cls(
+            identifier(data["spread_id"], "spread ID"),
+            identifier(data["revision"], "spread revision"), half,
+        )
+
+    def record(self):
+        return {"spread_id": self.spread_id, "revision": self.revision, "half": self.half}
+
+
+@dataclass(frozen=True)
 class Page:
     id: str
     revision: str
@@ -29,12 +51,14 @@ class Page:
     lines: tuple[str, ...]
     width: int
     height: int
+    spread: SpreadRef | None = None
 
     @classmethod
     def read(cls, data):
         lines = data["lines"]
         if not isinstance(lines, list) or len(lines) > 8:
             raise ValueError("Page artwork must have up to eight text lines")
+        spread = data.get("spread")
         return cls(
             identifier(data["id"], "page ID"),
             identifier(data["revision"], "page revision"),
@@ -42,13 +66,17 @@ class Page:
             tuple(printable(line, "Artwork line") for line in lines),
             dimension(data["width"], "Trim width"),
             dimension(data["height"], "Trim height"),
+            SpreadRef.read(spread) if spread is not None else None,
         )
 
     def record(self):
-        return {
+        record = {
             "id": self.id, "revision": self.revision, "title": self.title,
             "lines": list(self.lines), "width": self.width, "height": self.height,
         }
+        if self.spread is not None:
+            record["spread"] = self.spread.record()
+        return record
 
 
 def read_pages(records):

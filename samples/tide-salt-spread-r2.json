@@ -1,0 +1,22 @@
+{
+  "kind": "spread",
+  "id": "tide-salt-spread",
+  "revision": "r2",
+  "width": 400,
+  "height": 200,
+  "halves": [
+    {
+      "title": "Corrected Tide Window",
+      "lines": [
+        "Use the western walk at low tide.",
+        "Stake 03 marks the split."
+      ]
+    },
+    {
+      "title": "Salt Meadow Reissued",
+      "lines": [
+        "The mown line was re-cut after the storm."
+      ]
+    }
+  ]
+}
